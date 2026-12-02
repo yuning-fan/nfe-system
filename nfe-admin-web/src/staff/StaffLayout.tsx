@@ -8,8 +8,12 @@ import { Navigate } from 'react-router-dom';
 // 员工端工作台布局 —— 按 URL 角色（/staff/:role）渲染对应侧栏（静态壳）
 export default function StaffLayout() {
   const { role = 'patrol' } = useParams();
-  const cfg = STAFF_ROLES[role] || STAFF_ROLES.patrol;
+  const cfg = STAFF_ROLES[role];
   const { profile, signOut } = useAuthStore();
+
+  // 不存在的视角（如合并前的 /staff/tutor 旧链接）回落到本人的工作台，
+  // 否则侧栏按兜底配置渲染、但子页路径仍带着旧 key，点进去全是占位页
+  if (!cfg) return <Navigate to={homePathForRole(profile?.role)} replace />;
 
   // 越权拦截：视角取自 URL，必须与登录身份对得上，否则任何人手输 /staff/life 就进得去
   if (profile && !canAccessStaffView(profile.role, role)) {
@@ -27,11 +31,20 @@ export default function StaffLayout() {
           <div className="logo-role">{cfg.label}</div>
         </div>
         <div className="nav-scroll">
-          {cfg.nav.map(n => (
-            <NavLink key={n.to} to={n.to ? `${base}/${n.to}` : base} end={!n.to}
-              className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-              {n.icon}{n.label}
-            </NavLink>
+          {cfg.nav.map((n, i) => (
+            <div key={n.to}>
+              {/* 分组小标题：连续同组只在第一项前出现一次。
+                  用 .nav-section 而不是内联样式——窄屏(≤820px)侧栏收成图标条时，
+                  global.css 里那条 font-size:0 的规则要能把它一起收掉，否则「晚自习值班」
+                  会在 64px 宽的图标条里折成三行 */}
+              {n.group && n.group !== cfg.nav[i - 1]?.group && (
+                <div className="nav-section">{n.group}</div>
+              )}
+              <NavLink to={n.to ? `${base}/${n.to}` : base} end={!n.to}
+                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                {n.icon}{n.label}
+              </NavLink>
+            </div>
           ))}
         </div>
       </div>

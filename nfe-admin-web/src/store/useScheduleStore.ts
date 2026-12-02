@@ -130,10 +130,12 @@ export const useScheduleStore = create<ScheduleStore>((set, get) => ({
 
   fetchTutors: async () => {
     try {
+      // 会上课的不止 tutor：shikai、hanrui 挂的是 patrol（既带晚自习值班也上课），
+      // Ryan 挂 manager 但带 EAP。只查 tutor 会让这几个人在排课下拉里根本选不到。
       const { data } = await supabase
         .from('profiles')
         .select('id, full_name, role')
-        .in('role', ['tutor', 'admin']);
+        .in('role', ['tutor', 'patrol', 'manager', 'admin']);
       set({ tutors: (data as any) || [] });
     } catch (e) {
       console.error(e);

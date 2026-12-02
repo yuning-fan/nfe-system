@@ -1,9 +1,11 @@
 // 角色 → 落地页 / 可进入的工作台。角色与工作台视角不是一个词表，这里是唯一的对照表。
 //   DB role:      admin | manager | tutor | patrol | life | driver | student
-//   工作台视角 key: academic | tutor | patrol | life        （academic 对应 manager）
+//   工作台视角 key: academic | patrol | life               （academic 对应 manager）
+// tutor 和 patrol 合并到同一个工作台（视角 key 仍为 patrol）：带晚自习值班和上课是同一批人
+// （shikai、hanrui），分两个工作台他们要来回切。菜单见 staff/staffConfig.tsx 的 TEACHING。
 export const ROLE_TO_STAFF_VIEW: Record<string, string> = {
   manager: 'academic',
-  tutor: 'tutor',
+  tutor: 'patrol',
   patrol: 'patrol',
   life: 'life',
 };

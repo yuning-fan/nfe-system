@@ -7,7 +7,7 @@ import { PatrolGrades } from './pages/gradeEntry';
 import { AttendanceRateEntry } from './pages/attendanceRate';
 import { StudyFollowUps } from './pages/followUps';
 import { TutorFeedbackView } from './pages/tutorFeedback';
-import { TutorStudents, TutorSchedule, TutorRecords } from './pages/tutor';
+import { TutorSchedule, TutorRecords } from './pages/tutor';
 import { LifeMorning } from './pages/life';
 import { LifeStudents } from './pages/lifeStudents';
 import { LifeDorm } from './pages/lifeDorm';
@@ -34,8 +34,10 @@ import ResourcesPage from '../pages/Resources/ResourcesPage';
 
 // 注册表：`${role}/${sub}` → 详情页组件。未注册的回落到占位。
 const REGISTRY: Record<string, ReactNode> = {
-  // 巡查（静态壳）
+  // 巡查 / 辅导（同一批人，一个工作台；tutor 角色也映射到 patrol 视角，见 lib/roleHome.ts）
   'patrol/students': <PatrolStudents />,
+  'patrol/schedule': <TutorSchedule />,
+  'patrol/records': <TutorRecords />,
   'patrol/rollcall': <PatrolRollcall />,
   'patrol/grades': <PatrolGrades />,
   'patrol/attendance-rate': <AttendanceRateEntry />,
@@ -43,12 +45,6 @@ const REGISTRY: Record<string, ReactNode> = {
   'patrol/tutor-feedback': <TutorFeedbackView />,
   'patrol/violations': <ViolationLog />,
   'patrol/library': <ResourcesPage />,
-  // 辅导（静态壳）
-  'tutor/students': <TutorStudents />,
-  'tutor/schedule': <TutorSchedule />,
-  'tutor/records': <TutorRecords />,
-  'tutor/follow-ups': <StudyFollowUps />,
-  'tutor/library': <ResourcesPage />,
   // 生活（前两批已接真功能；餐食/白天巡查/卫生检查留待下一轮）
   'life/students': <LifeStudents />,
   'life/morning': <LifeMorning />,

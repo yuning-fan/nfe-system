@@ -1,20 +1,31 @@
-// 巡查老师 · 我的工作台（真数据：待处理事项 + 今日点名/跟进状态，来自 daily_checks / violation_logs / warning_letters / study_follow_ups）
+// 巡查 / 辅导老师 · 我的工作台（真数据：待处理事项 + 今晚我的课 + 今日点名/跟进状态，
+// 来自 night_study_sessions / daily_checks / violation_logs / warning_letters / study_follow_ups）
 import { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { IconClipboardCheck, IconShieldX, IconNotebook, IconLoader2, IconUsers, IconChevronRight } from '@tabler/icons-react';
+import { IconClipboardCheck, IconShieldX, IconNotebook, IconLoader2, IconUsers, IconChevronRight, IconBook } from '@tabler/icons-react';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/useAuthStore';
 import { nzToday } from '../lib/nzDate';
 
 const db = supabase as any;
 
+// 这几个小工具故意不从 lib/nightStudy 引：那个模块连着 docx，引进来会把 Word 导出
+// 整包打进工作台首页的 bundle。
+const hm = (t?: string | null) => (t ? t.slice(0, 5) : '');
+const KIND_CN: Record<string, string> = {
+  exam_prep: '考前课', review: '复习', qa: '答疑', workshop: '写作/批改', intro: '课程导论', admin: '事务',
+};
+const subjShort = (s?: string | null) => (s || '').replace(/ \(English for Academic Purposes\)/, '');
+
 interface Todo { label: string; desc: string; tag: string; tagCls: string; to: string }
 
 export default function PatrolHome() {
   const navigate = useNavigate();
   const operatorId = useAuthStore(s => s.user?.id ?? null);
+  const myName = useAuthStore(s => s.profile?.full_name ?? null);
   const [loading, setLoading] = useState(true);
   const [todos, setTodos] = useState<Todo[]>([]);
+  const [myClasses, setMyClasses] = useState<any[]>([]);  // 今晚我要上的课
   const [studentCount, setStudentCount] = useState(0);
   const [rollcallDone, setRollcallDone] = useState<{ present: number; absent: number; leave: number } | null>(null);
   const [todayStudy, setTodayStudy] = useState(0);      // 今天晚自习跟进+带背考察条数
@@ -23,7 +34,7 @@ export default function PatrolHome() {
   const load = useCallback(async () => {
     setLoading(true);
     const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
-    const [{ count: studentTotal }, { data: pendingViol }, { data: myPendingLetters }, { data: todayChecks }, { data: pendingFu }, { data: todayFu }] = await Promise.all([
+    const [{ count: studentTotal }, { data: pendingViol }, { data: myPendingLetters }, { data: todayChecks }, { data: pendingFu }, { data: todayFu }, { data: todaySessions }] = await Promise.all([
       db.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'student'),
       db.from('violation_logs').select('id, reason, created_at').eq('status', 'pending').order('created_at', { ascending: false }),
       operatorId
@@ -32,9 +43,21 @@ export default function PatrolHome() {
       db.from('daily_checks').select('status').eq('check_type', 'night_study').eq('check_date', nzToday()),
       db.from('study_follow_ups').select('id, student_id, category, profiles!study_follow_ups_student_id_fkey(full_name)').eq('needs_followup', true),
       db.from('study_follow_ups').select('category').gte('created_at', todayStart.toISOString()),
+      db.from('night_study_sessions')
+        .select('id, start_time, end_time, room, subject, kind, topic, teacher_id, teacher_name, student_ids')
+        .eq('session_date', nzToday()),
     ]);
 
     setStudentCount(studentTotal || 0);
+
+    // 认领今晚的课：历史行很多只有 teacher_name 文本没有 teacher_id，所以两种都要认
+    // （库里 shikai / hanrui 是小写，文档里写 Shikai / Hanrui，故不区分大小写）
+    const mine = ((todaySessions || []) as any[]).filter(s => (
+      (!!operatorId && s.teacher_id === operatorId)
+      || (!!myName && !!s.teacher_name && s.teacher_name.toLowerCase() === myName.toLowerCase())
+    ));
+    mine.sort((a, b) => (a.start_time || '').localeCompare(b.start_time || ''));
+    setMyClasses(mine);
 
     const list: Todo[] = [];
     // 学习跟进里挂着的待跟进（最高优先级：闭环别断在工作台）
@@ -80,7 +103,7 @@ export default function PatrolHome() {
     setTodayStudy(fuToday.filter(f => f.category === 'night_study' || f.category === 'recitation').length);
     setTodayHomework(fuToday.filter(f => f.category === 'homework_check').length);
     setLoading(false);
-  }, [operatorId]);
+  }, [operatorId, myName]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -133,6 +156,16 @@ export default function PatrolHome() {
       <div className="card">
         <div className="card-title" style={{ marginBottom: 12 }}>今日日程</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {myClasses.map(s => (
+            <ScheduleRow
+              key={s.id} icon={<IconBook size={16} />}
+              time={hm(s.start_time) || '时间未定'}
+              title={`${subjShort(s.subject) || '晚自习'} ${KIND_CN[s.kind] || ''}`.trim()}
+              desc={[s.room && `${s.room} 教室`, s.topic].filter(Boolean).join(' · ') || '—'}
+              tag={s.student_ids?.length ? `小课 ${s.student_ids.length} 人` : '大课'}
+              tagCls={s.student_ids?.length ? 'p-amber' : 'p-blue'}
+            />
+          ))}
           <ScheduleRow
             icon={<IconClipboardCheck size={16} />} time="18:00" title="晚自习点名"
             desc={rollcallDone ? `已点名 · 缺席 ${rollcallDone.absent} 人 · 请假 ${rollcallDone.leave} 人` : '全体学生 · 记录出勤'}
