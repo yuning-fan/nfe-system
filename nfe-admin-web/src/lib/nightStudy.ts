@@ -10,11 +10,29 @@ import { cnOf } from './subjectNames';
 
 export type NightWeek = Database['public']['Tables']['night_study_weeks']['Row'];
 export type NightSession = Database['public']['Tables']['night_study_sessions']['Row'];
-export type NightSessionInput = Omit<NightSession, 'id' | 'created_at' | 'week_id'>;
+export type NightSessionInput = Omit<NightSession, 'id' | 'created_at' | 'week_id' | 'updated_at'>;
 export interface TeacherTask { teacher: string; time: string; task: string; }
-export interface RoomNote { date: string; r106?: string | null; r109?: string | null; r110?: string | null; note?: string | null; }
+// 教室用途备注：键为 `r${教室名}`（历史数据里是 r106 / r109 / r110，新教室同样按这个规则）
+export interface RoomNote { date: string; note?: string | null; [roomKey: `r${string}`]: string | null | undefined; }
 
-export const ROOMS = ['106', '109', '110'] as const;
+// 常用教室。实际在用的是 106 / 小教室 / 公司（原先硬编码的 109、110 让小课全掉进「未定教室」列）。
+// 课表的列 = 常用教室 + 本周节次里出现的其它教室 + 本周有用途备注的教室，见 roomsForWeek。
+export const DEFAULT_ROOMS = ['106', '小教室', '公司'];
+export const ROOM_HINT: Record<string, string> = { '106': '上课 / 讨论', '110': '静音自习', '公司': '线下小课' };
+export function roomsForWeek(sessions: NightSession[], notes: RoomNote[]): string[] {
+  const extra = new Set<string>();
+  for (const s of sessions) if (s.room && !DEFAULT_ROOMS.includes(s.room)) extra.add(s.room);
+  for (const n of notes) for (const [k, v] of Object.entries(n)) {
+    if (k.startsWith('r') && v && !DEFAULT_ROOMS.includes(k.slice(1))) extra.add(k.slice(1));
+  }
+  return [...DEFAULT_ROOMS, ...[...extra].sort()];
+}
+
+// —— 周状态机：draft → published → closed（closed 只有 admin 能解锁，库里有触发器兜底）——
+export type WeekStatus = 'draft' | 'published' | 'closed';
+export const WEEK_STATUS_LABEL: Record<WeekStatus, string> = { draft: '草稿', published: '已发布', closed: '已结算' };
+export const WEEK_STATUS_PILL: Record<WeekStatus, string> = { draft: 'p-gray', published: 'p-green', closed: 'p-blue' };
+export const SCALE_LABEL: Record<string, string> = { big: '大课', small: '小课' };
 export const KIND_LABEL: Record<string, string> = {
   exam_prep: '考前课', review: '复习', qa: '答疑', workshop: '写作/批改', intro: '课程导论', admin: '事务',
 };
@@ -63,6 +81,27 @@ export async function saveWeek(monday: string, patch: Partial<Pick<NightWeek, 't
   if (error) throw error;
 }
 
+async function setWeekStatus(monday: string, patch: Partial<NightWeek>) {
+  const w = await ensureWeek(monday);
+  const { error } = await supabase.from('night_study_weeks').update(patch).eq('id', w.id);
+  if (error) throw error;
+}
+export const publishWeek = (monday: string, userId: string | null) =>
+  setWeekStatus(monday, { status: 'published', published_at: new Date().toISOString(), published_by: userId });
+export const closeWeek = (monday: string) =>
+  setWeekStatus(monday, { status: 'closed', closed_at: new Date().toISOString() });
+// 解锁回到「已发布」，不回草稿：老师已经按这版安排过时间
+export const unlockWeek = (monday: string) => setWeekStatus(monday, { status: 'published', closed_at: null });
+
+/** 发布后这节课动过没有：发布后新增 / 发布后改过 / 没动。删除的看不到，查审计日志。 */
+export function changedAfterPublish(s: NightSession, week: NightWeek | null): 'new' | 'edited' | null {
+  if (!week?.published_at || week.status === 'draft') return null;
+  const p = Date.parse(week.published_at);
+  if (s.created_at && Date.parse(s.created_at) > p) return 'new';
+  if (s.updated_at && Date.parse(s.updated_at) > p) return 'edited';
+  return null;
+}
+
 export async function saveSession(input: NightSessionInput, id?: number) {
   const w = await ensureWeek(mondayOf(input.session_date));
   const row = { ...input, week_id: w.id };
@@ -83,8 +122,9 @@ export async function copyFromPrevWeek(monday: string): Promise<number> {
   const { week, sessions } = await loadWeek(prev);
   const w = await ensureWeek(monday);
   if (sessions.length) {
-    const rows = sessions.map(({ id: _i, created_at: _c, week_id: _w, ...s }) => ({
-      ...s, session_date: addDays(s.session_date, 7), week_id: w.id,
+    // 上周批下来的加课不算「原计划」，复制过来一律记 planned
+    const rows = sessions.map(({ id: _i, created_at: _c, updated_at: _u, week_id: _w, ...s }) => ({
+      ...s, session_date: addDays(s.session_date, 7), week_id: w.id, origin: 'planned',
     }));
     const { error } = await supabase.from('night_study_sessions').insert(rows);
     if (error) throw error;
@@ -149,7 +189,7 @@ const dur = (s: NightSession) => {
 };
 
 // Word 里科目写中文（与 Gris 原文一致）：Physics → 物理；EAP 保持 EAP
-const subjCn = (name?: string | null) => (name ? (/^EAP/i.test(name) ? 'EAP' : cnOf(name) || name) : '');
+export const subjCn = (name?: string | null) => (name ? (/^EAP/i.test(name) ? 'EAP' : cnOf(name) || name) : '');
 
 export function sessionLine(s: NightSession) {
   const kind = s.kind === 'exam_prep' || s.kind === 'review' || s.kind === 'intro' ? '' : KIND_LABEL[s.kind] || '';
@@ -189,14 +229,21 @@ export async function exportWeekDocx(monday: string, week: NightWeek | null, ses
   if (days.length) {
     children.push(h(`${md(monday)}–${md(addDays(monday, 4))} 课表安排`));
     children.push(para('时间为 18:00–20:30，地点在奥大国际学院 1 楼。'));
-    const roomText = (d: string, r: string) => {
-      const lines = sessions.filter(s => s.session_date === d && s.room === r).map(sessionLine);
-      const n = notes.find(x => x.date === d) as any;
-      if (n?.[`r${r}`]) lines.push(n[`r${r}`]);
+    // 只出本周真正用到的教室列（有课或有备注），没排教室的课单列一栏
+    const rooms = roomsForWeek(sessions, notes).filter(r =>
+      sessions.some(s => s.room === r) || notes.some(n => n[`r${r}`]));
+    const noRoom = sessions.some(s => !s.room);
+    const roomText = (d: string, r: string | null) => {
+      const lines = sessions.filter(s => s.session_date === d && (r ? s.room === r : !s.room)).map(sessionLine);
+      const n = notes.find(x => x.date === d);
+      if (r && n?.[`r${r}`]) lines.push(n[`r${r}`]!);
       return lines.join('\n') || '—';
     };
-    children.push(table([1600, 3000, 2213, 2213], ['日期', '106（上课 / 讨论）', '109', '110（静音自习）'],
-      days.map(d => [`${md(d)} / ${weekdayOf(d)}`, roomText(d, '106'), roomText(d, '109'), roomText(d, '110')])));
+    const cols: (string | null)[] = [...rooms, ...(noRoom ? [null] : [])];
+    const each = Math.floor(7426 / Math.max(cols.length, 1));
+    children.push(table([1600, ...cols.map(() => each)],
+      ['日期', ...cols.map(r => (r ? `${r}${ROOM_HINT[r] ? `（${ROOM_HINT[r]}）` : ''}` : '未定教室 / 线上'))],
+      days.map(d => [`${md(d)} / ${weekdayOf(d)}`, ...cols.map(r => roomText(d, r))])));
   }
 
   const doc = new Document({
@@ -209,4 +256,80 @@ export async function exportWeekDocx(monday: string, week: NightWeek | null, ses
   a.href = url; a.download = `${title}.docx`;
   document.body.appendChild(a); a.click(); a.remove();
   URL.revokeObjectURL(url);
+}
+
+
+// ───────────── 发布前冲突检查 ─────────────
+// error 挡发布；warn 只提示。这几条正是 11/16、11/23 两周人工发现的问题。
+export interface Conflict { level: 'error' | 'warn'; msg: string; ids: number[]; }
+
+const toMin = (t?: string | null) => (t ? Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)) : null);
+/** 时段；没写结束时间按 1 小时算，没写开始时间返回 null（查不了重叠） */
+function span(s: NightSession): [number, number] | null {
+  const a = toMin(s.start_time);
+  if (a == null) return null;
+  const b = toMin(s.end_time);
+  return [a, b != null && b > a ? b : a + 60];
+}
+const overlaps = (x: [number, number], y: [number, number]) => x[0] < y[1] && y[0] < x[1];
+const teacherKey = (s: NightSession) => s.teacher_id || (s.teacher_name ? s.teacher_name.trim().toLowerCase() : null);
+const label = (s: NightSession) =>
+  `${md(s.session_date)} ${hm(s.start_time)}${s.end_time ? `–${hm(s.end_time)}` : ''} ${subjCn(s.subject) || KIND_LABEL[s.kind] || ''}`.trim();
+
+export function checkConflicts(sessions: NightSession[], nameOf: (id: string) => string = id => id): Conflict[] {
+  const out: Conflict[] = [];
+  const byDay = new Map<string, NightSession[]>();
+  for (const s of sessions) (byDay.get(s.session_date) ?? byDay.set(s.session_date, []).get(s.session_date)!).push(s);
+
+  for (const list of byDay.values()) {
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      const a = list[i], b = list[j];
+      const sa = span(a), sb = span(b);
+      if (!sa || !sb || !overlaps(sa, sb)) continue;
+      const pair = `「${label(a)}」与「${label(b)}」`;
+      const ta = teacherKey(a);
+      if (ta && ta === teacherKey(b)) out.push({ level: 'error', ids: [a.id, b.id], msg: `老师撞车：${a.teacher_name || b.teacher_name} 同时排了 ${pair}` });
+      if (a.room && a.room === b.room) out.push({ level: 'error', ids: [a.id, b.id], msg: `教室撞车：${a.room} 同时排了 ${pair}` });
+      if (a.scale === 'small' && b.scale === 'small' && a.student_ids?.length && b.student_ids?.length) {
+        const both = a.student_ids.filter(x => b.student_ids!.includes(x));
+        if (both.length) out.push({ level: 'error', ids: [a.id, b.id], msg: `学生撞车：${both.map(nameOf).join('、')} 同时在 ${pair}` });
+      }
+    }
+  }
+  for (const s of sessions) {
+    if (!s.start_time) out.push({ level: 'warn', ids: [s.id], msg: `「${label(s)}」没写开始时间，查不了撞车` });
+    if (s.scale === 'small' && !s.student_ids?.length) out.push({ level: 'warn', ids: [s.id], msg: `「${label(s)}」是小课但还没有名单` });
+    if (s.teacher_name && !s.teacher_id) out.push({ level: 'warn', ids: [s.id], msg: `「${label(s)}」的老师 ${s.teacher_name} 没有系统账号，之后没法自己核销` });
+    if (!s.teacher_name && s.kind !== 'admin') out.push({ level: 'warn', ids: [s.id], msg: `「${label(s)}」没写授课老师` });
+  }
+  return out;
+}
+
+// ───────────── 群消息（微信里直接读的纯文本；与 Word 同源）─────────────
+export function groupMessage(monday: string, week: NightWeek | null, sessions: NightSession[], nameOf: (id: string) => string = () => ''): string {
+  const lines: string[] = [`【${md(monday)}–${md(addDays(monday, 6))} 晚自习安排】`];
+  const notes = (week?.room_plan as unknown as RoomNote[]) || [];
+  const days = [...new Set(sessions.map(s => s.session_date))].sort();
+  for (const d of days) {
+    lines.push('', `${md(d)} ${weekdayOf(d)}`);
+    for (const s of sessions.filter(x => x.session_date === d)) {
+      const kind = s.scale === 'small' ? '小课' : (KIND_LABEL[s.kind] || '');
+      const head = `${s.room || '线上'}  ${hm(s.start_time) || '时间待定'} ${subjCn(s.subject)}${subjCn(s.subject) ? ' ' : ''}${kind}${s.teacher_name ? `（${s.teacher_name}）` : ''}`;
+      const names = s.scale === 'small' && s.student_ids?.length ? s.student_ids.map(nameOf).filter(Boolean).join(' ') : '';
+      lines.push(`  ${head} — ${names || s.topic}`);
+    }
+    const n = notes.find(x => x.date === d);
+    if (n) for (const [k, v] of Object.entries(n)) if (k.startsWith('r') && v) lines.push(`  ${k.slice(1)}：${v}`);
+  }
+  if (week?.exam_notes?.trim()) lines.push('', week.exam_notes.trim());
+  if (week?.general_tasks?.trim()) lines.push('', week.general_tasks.trim());
+  return lines.join('\n');
+}
+
+/** 小课是同一组的第几次：同老师 + 同科目 + 同名单，按时间排序（只在本周内数） */
+export function smallClassOrdinal(s: NightSession, sessions: NightSession[]): { n: number; of: number } {
+  const key = (x: NightSession) => `${teacherKey(x)}|${x.program_subject_id}|${[...(x.student_ids || [])].sort().join(',')}`;
+  const same = sessions.filter(x => x.scale === 'small' && key(x) === key(s))
+    .sort((a, b) => (a.session_date + (a.start_time || '')).localeCompare(b.session_date + (b.start_time || '')));
+  return { n: same.findIndex(x => x.id === s.id) + 1, of: same.length };
 }

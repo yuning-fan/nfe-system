@@ -1454,6 +1454,9 @@ export type Database = {
       }
       night_study_sessions: {
         Row: {
+          origin: string
+          scale: string
+          updated_at: string | null
           assistants: string | null
           created_at: string | null
           end_time: string | null
@@ -1473,6 +1476,9 @@ export type Database = {
           week_id: number | null
         }
         Insert: {
+          origin?: string
+          scale?: string
+          updated_at?: string | null
           assistants?: string | null
           created_at?: string | null
           end_time?: string | null
@@ -1492,6 +1498,9 @@ export type Database = {
           week_id?: number | null
         }
         Update: {
+          origin?: string
+          scale?: string
+          updated_at?: string | null
           assistants?: string | null
           created_at?: string | null
           end_time?: string | null
@@ -1550,6 +1559,10 @@ export type Database = {
       }
       night_study_weeks: {
         Row: {
+          closed_at: string | null
+          published_at: string | null
+          published_by: string | null
+          status: string
           created_at: string | null
           exam_notes: string | null
           general_tasks: string | null
@@ -1562,6 +1575,10 @@ export type Database = {
           week_start: string
         }
         Insert: {
+          closed_at?: string | null
+          published_at?: string | null
+          published_by?: string | null
+          status?: string
           created_at?: string | null
           exam_notes?: string | null
           general_tasks?: string | null
@@ -1574,6 +1591,10 @@ export type Database = {
           week_start: string
         }
         Update: {
+          closed_at?: string | null
+          published_at?: string | null
+          published_by?: string | null
+          status?: string
           created_at?: string | null
           exam_notes?: string | null
           general_tasks?: string | null
@@ -1585,7 +1606,15 @@ export type Database = {
           week_end?: string
           week_start?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "night_study_weeks_published_by_fkey"
+            columns: ["published_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       notification_recipients: {
         Row: {
